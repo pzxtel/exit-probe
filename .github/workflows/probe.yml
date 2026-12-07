@@ -1,0 +1,52 @@
+name: probe
+on:
+  workflow_dispatch:
+  push:
+permissions: {}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: plain curl
+        run: |
+          set +e
+          echo "== vest direct";  curl -s -o v.json -w "%{http_code}\n" -X POST "https://search.vestiairecollective.com/v1/product/search" -H 'Content-Type: application/json' -H 'Origin: https://www.vestiairecollective.com' -H 'Referer: https://www.vestiairecollective.com/' --max-time 30 -d '{"pagination":{"limit":2,"offset":0},"q":"rick owens","filters":{},"locale":{"country":"US","currency":"USD","language":"en"}}'; head -c 150 v.json; echo
+          echo "== fruits gql";  curl -s -o f.json -w "%{http_code}\n" -X POST "https://web-server.production.fruitsfamily.com/graphql" -H 'Content-Type: application/json' -H 'Origin: https://fruitsfamily.com' -H 'Referer: https://fruitsfamily.com/' --max-time 30 -d '{"query":"{__typename}"}'; head -c 100 f.json; echo
+          echo "== goofish";     curl -s -o g.html -w "%{http_code} size=%{size_download}\n" "https://www.goofish.com/search?q=rick+owens" --max-time 30
+      - name: chrome tls
+        run: |
+          set +e
+          python3 -m pip install -q curl_cffi
+          python3 - <<'PY'
+          from curl_cffi import requests
+          s = requests.Session(impersonate="chrome")
+          H = {"Origin": "https://www.vestiairecollective.com", "Referer": "https://www.vestiairecollective.com/"}
+          b = {"pagination": {"limit": 2, "offset": 0}, "q": "rick owens", "filters": {}, "locale": {"country": "US", "currency": "USD", "language": "en"}}
+          r = s.post("https://search.vestiairecollective.com/v1/product/search", json=b, headers=H, timeout=30)
+          print("vest_cf:", r.status_code, r.text[:120].replace("\n", " "))
+          r = s.post("https://web-server.production.fruitsfamily.com/graphql", json={"query": "{__typename}"}, headers={"Origin": "https://fruitsfamily.com", "Referer": "https://fruitsfamily.com/"}, timeout=30)
+          print("fruits_cf:", r.status_code, r.text[:100].replace("\n", " "))
+          r = s.get("https://www.goofish.com/search?q=rick+owens", timeout=30)
+          print("goofish_cf:", r.status_code, len(r.text))
+          PY
+      - name: headless chrome
+        run: |
+          set +e
+          python3 -m pip install -q playwright
+          python3 -m playwright install --with-deps chromium
+          python3 - <<'PY'
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as p:
+              b = p.chromium.launch(args=["--disable-blink-features=AutomationControlled"])
+              pg = b.new_context(locale="en-US").new_page()
+              pg.goto("https://www.goofish.com/search?q=rick+owens", timeout=60000)
+              pg.wait_for_timeout(8000)
+              print("title:", pg.title())
+              body = pg.inner_text("body")[:200].replace("\n", " | ")
+              print("body:", body)
+              print("items:", pg.locator("a[href*=item]").count())
+              print("cookies:", [c["name"] for c in pg.context.cookies()])
+              b.close()
+          PY
